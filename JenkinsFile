@@ -286,7 +286,7 @@ pipeline {
                         REGION="asia-south1"
                         REPOSITORY="todo-images"
                         REGISTRY="${REGION}-docker.pkg.dev"
-                        TAG="${IMAGE_TAG}"
+                        TAG="$(git rev-parse --short=12 HEAD)"
 
                         echo "Publishing images with tag: ${TAG}"
 
@@ -358,7 +358,18 @@ pipeline {
         stage('Update GitOps Repository') {
             steps {
                 script {
-                    def imageTag = env.IMAGE_TAG
+                    def imageTag = env.IMAGE_TAG?.trim()
+
+                    if (!imageTag) {
+                        imageTag = sh(
+                            script: 'git rev-parse --short=12 HEAD',
+                            returnStdout: true
+                        ).trim()
+
+                        env.IMAGE_TAG = imageTag
+
+                        echo "IMAGE_TAG was not set. Using Git commit: ${imageTag}"
+                    }
 
                     dir('gitops') {
 
