@@ -4,13 +4,67 @@ pipeline {
         label 'todo-ci-agent'
     }
 
+    environment {
+        CHECKOUT_STATUS = 'NOT_RUN'
+        TEST_STATUS = 'NOT_RUN'
+        SONAR_STATUS = 'NOT_RUN'
+        QUALITY_GATE_STATUS = 'NOT_RUN'
+        BUILD_IMAGES_STATUS = 'NOT_RUN'
+        TRIVY_STATUS = 'NOT_RUN'
+        PUBLISH_STATUS = 'NOT_RUN'
+        GITOPS_STATUS = 'NOT_RUN'
+        ARGOCD_STATUS = 'NOT_RUN'
+
+        FAILED_STAGE = 'None'
+        ARGOCD_SYNC_STATUS = 'NOT_CHECKED'
+        ARGOCD_HEALTH_STATUS = 'NOT_CHECKED'
+        IMAGE_TAG = ''
+    }
+
     stages {
+
+        // =========================
+        // 1. CHECKOUT
+        // =========================
         stage('Checkout') {
             steps {
                 checkout scm
+
+                script {
+                    env.IMAGE_TAG = sh(
+                        script: 'git rev-parse --short=12 HEAD',
+                        returnStdout: true
+                    ).trim()
+                }
+            }
+
+            post {
+                success {
+                    script {
+                        env.CHECKOUT_STATUS = 'SUCCESS'
+                    }
+                }
+
+                failure {
+                    script {
+                        env.CHECKOUT_STATUS = 'FAILURE'
+                        env.FAILED_STAGE = 'Checkout'
+                    }
+                }
+
+                aborted {
+                    script {
+                        env.CHECKOUT_STATUS = 'ABORTED'
+                        env.FAILED_STAGE = 'Checkout'
+                    }
+                }
             }
         }
 
+
+        // =========================
+        // 2. TEST
+        // =========================
         stage('Test') {
             steps {
                 dir('backend') {
@@ -18,10 +72,34 @@ pipeline {
                     sh 'python -m pytest'
                 }
             }
+
+            post {
+                success {
+                    script {
+                        env.TEST_STATUS = 'SUCCESS'
+                    }
+                }
+
+                failure {
+                    script {
+                        env.TEST_STATUS = 'FAILURE'
+                        env.FAILED_STAGE = 'Test'
+                    }
+                }
+
+                aborted {
+                    script {
+                        env.TEST_STATUS = 'ABORTED'
+                        env.FAILED_STAGE = 'Test'
+                    }
+                }
+            }
         }
 
 
-
+        // =========================
+        // 3. SONARQUBE ANALYSIS
+        // =========================
         stage('SonarQube Analysis') {
             steps {
                 script {
@@ -34,8 +112,34 @@ pipeline {
                     }
                 }
             }
+
+            post {
+                success {
+                    script {
+                        env.SONAR_STATUS = 'SUCCESS'
+                    }
+                }
+
+                failure {
+                    script {
+                        env.SONAR_STATUS = 'FAILURE'
+                        env.FAILED_STAGE = 'SonarQube Analysis'
+                    }
+                }
+
+                aborted {
+                    script {
+                        env.SONAR_STATUS = 'ABORTED'
+                        env.FAILED_STAGE = 'SonarQube Analysis'
+                    }
+                }
+            }
         }
 
+
+        // =========================
+        // 4. QUALITY GATE
+        // =========================
         stage('Quality Gate') {
             steps {
                 timeout(time: 5, unit: 'MINUTES') {
@@ -50,18 +154,67 @@ pipeline {
                     }
                 }
             }
-        }
 
+            post {
+                success {
+                    script {
+                        env.QUALITY_GATE_STATUS = 'SUCCESS'
+                    }
+                }
 
+                failure {
+                    script {
+                        env.QUALITY_GATE_STATUS = 'FAILURE'
+                        env.FAILED_STAGE = 'Quality Gate'
+                    }
+                }
 
-        stage('Build Docker Images') {
-            steps {
-                sh 'docker build --no-cache -t todo-backend:ci ./backend'
-                sh 'docker build --no-cache -t todo-frontend:ci ./frontend'
+                aborted {
+                    script {
+                        env.QUALITY_GATE_STATUS = 'ABORTED'
+                        env.FAILED_STAGE = 'Quality Gate'
+                    }
+                }
             }
         }
 
 
+        // =========================
+        // 5. BUILD DOCKER IMAGES
+        // =========================
+        stage('Build Docker Images') {
+            steps {
+                sh 'docker build --pull --no-cache -t todo-backend:ci ./backend'
+                sh 'docker build --pull --no-cache -t todo-frontend:ci ./frontend'
+            }
+
+            post {
+                success {
+                    script {
+                        env.BUILD_IMAGES_STATUS = 'SUCCESS'
+                    }
+                }
+
+                failure {
+                    script {
+                        env.BUILD_IMAGES_STATUS = 'FAILURE'
+                        env.FAILED_STAGE = 'Build Docker Images'
+                    }
+                }
+
+                aborted {
+                    script {
+                        env.BUILD_IMAGES_STATUS = 'ABORTED'
+                        env.FAILED_STAGE = 'Build Docker Images'
+                    }
+                }
+            }
+        }
+
+
+        // =========================
+        // 6. TRIVY SCAN
+        // =========================
         stage('Trivy Vulnerability Scan') {
             steps {
                 sh '''
@@ -86,10 +239,38 @@ pipeline {
                         --ignore-unfixed \
                         --exit-code 1 \
                         todo-frontend:ci
+
+                    echo "Both images passed Trivy scanning!"
                 '''
+            }
+
+            post {
+                success {
+                    script {
+                        env.TRIVY_STATUS = 'SUCCESS'
+                    }
+                }
+
+                failure {
+                    script {
+                        env.TRIVY_STATUS = 'FAILURE'
+                        env.FAILED_STAGE = 'Trivy Vulnerability Scan'
+                    }
+                }
+
+                aborted {
+                    script {
+                        env.TRIVY_STATUS = 'ABORTED'
+                        env.FAILED_STAGE = 'Trivy Vulnerability Scan'
+                    }
+                }
             }
         }
 
+
+        // =========================
+        // 7. PUBLISH TO ARTIFACT REGISTRY
+        // =========================
         stage('Publish to Artifact Registry') {
             steps {
                 withCredentials([
@@ -105,7 +286,9 @@ pipeline {
                         REGION="asia-south1"
                         REPOSITORY="todo-images"
                         REGISTRY="${REGION}-docker.pkg.dev"
-                        IMAGE_TAG="$(git rev-parse --short=12 HEAD)"
+                        TAG="${IMAGE_TAG}"
+
+                        echo "Publishing images with tag: ${TAG}"
 
                         # Authenticate to Google Cloud
                         gcloud auth activate-service-account \
@@ -120,78 +303,135 @@ pipeline {
                                 --password-stdin \
                                 "https://${REGISTRY}"
 
-                        # Tag the already-built images with the Git SHA
+                        # Tag backend image
                         docker tag todo-backend:ci \
-                            "${REGISTRY}/${PROJECT_ID}/${REPOSITORY}/todo-backend:${IMAGE_TAG}"
+                            "${REGISTRY}/${PROJECT_ID}/${REPOSITORY}/todo-backend:${TAG}"
 
+                        # Tag frontend image
                         docker tag todo-frontend:ci \
-                            "${REGISTRY}/${PROJECT_ID}/${REPOSITORY}/todo-frontend:${IMAGE_TAG}"
+                            "${REGISTRY}/${PROJECT_ID}/${REPOSITORY}/todo-frontend:${TAG}"
 
-                        # Push both images
+                        # Push backend image
                         docker push \
-                            "${REGISTRY}/${PROJECT_ID}/${REPOSITORY}/todo-backend:${IMAGE_TAG}"
+                            "${REGISTRY}/${PROJECT_ID}/${REPOSITORY}/todo-backend:${TAG}"
 
+                        # Push frontend image
                         docker push \
-                            "${REGISTRY}/${PROJECT_ID}/${REPOSITORY}/todo-frontend:${IMAGE_TAG}"
+                            "${REGISTRY}/${PROJECT_ID}/${REPOSITORY}/todo-frontend:${TAG}"
 
-                        # Remove cached registry credentials from this agent
+                        # Remove cached registry credentials
                         docker logout "https://${REGISTRY}"
                         gcloud auth revoke --all --quiet
+
+                        echo "Images published successfully!"
                     '''
                 }
             }
-        }
-    stage('Update GitOps Repository') {
-        steps {
-            script {
-                // Use the same commit SHA as the Docker image tag
-                def imageTag = sh(
-                    script: 'git rev-parse --short=12 HEAD',
-                    returnStdout: true
-                ).trim()
 
-                dir('gitops') {
-                    // Clone the private GitOps repository
-                    git branch: 'main',
-                        credentialsId: 'gitops-repo-write',
-                        url: 'https://github.com/warrior2k0404-source/todo-gitops.git'
+            post {
+                success {
+                    script {
+                        env.PUBLISH_STATUS = 'SUCCESS'
+                    }
+                }
 
-                    // Make Git credentials available to the shell
-                    withCredentials([
-                        gitUsernamePassword(
-                            credentialsId: 'gitops-repo-write',
-                            gitToolName: 'Default'
-                        )
-                    ]) {
-                        sh """
-                            set -eu
+                failure {
+                    script {
+                        env.PUBLISH_STATUS = 'FAILURE'
+                        env.FAILED_STAGE = 'Publish to Artifact Registry'
+                    }
+                }
 
-                            # Update the desired image version
-                            sed -i -E \
-                                's/^imageTag:.*/imageTag: ${imageTag}/' \
-                                todo-helm/values.yaml
-
-                            # Configure Git commit identity
-                            git config user.name "Jenkins"
-                            git config user.email "jenkins@localhost"
-
-                            # Commit and push only if the tag changed
-                            if git diff --quiet -- todo-helm/values.yaml; then
-                                echo "Image tag is already up to date"
-                            else
-                                git add todo-helm/values.yaml
-
-                                git commit \
-                                    -m "Update Todo image tag to ${imageTag}"
-
-                                git push origin HEAD:main
-                            fi
-                        """
+                aborted {
+                    script {
+                        env.PUBLISH_STATUS = 'ABORTED'
+                        env.FAILED_STAGE = 'Publish to Artifact Registry'
                     }
                 }
             }
-         }
-    }
+        }
+
+
+        // =========================
+        // 8. UPDATE GITOPS REPOSITORY
+        // =========================
+        stage('Update GitOps Repository') {
+            steps {
+                script {
+                    def imageTag = env.IMAGE_TAG
+
+                    dir('gitops') {
+
+                        // Clone private GitOps repository
+                        git branch: 'main',
+                            credentialsId: 'gitops-repo-write',
+                            url: 'https://github.com/warrior2k0404-source/todo-gitops.git'
+
+                        // Make Git credentials available
+                        withCredentials([
+                            gitUsernamePassword(
+                                credentialsId: 'gitops-repo-write',
+                                gitToolName: 'Default'
+                            )
+                        ]) {
+                            sh """
+                                set -eu
+
+                                echo "Updating image tag to ${imageTag}"
+
+                                # Update Helm image tag
+                                sed -i -E \
+                                    's/^imageTag:.*/imageTag: ${imageTag}/' \
+                                    todo-helm/values.yaml
+
+                                # Configure Git identity
+                                git config user.name "Jenkins"
+                                git config user.email "jenkins@localhost"
+
+                                # Commit only if changes exist
+                                if git diff --quiet -- todo-helm/values.yaml; then
+                                    echo "Image tag is already up to date"
+                                else
+                                    git add todo-helm/values.yaml
+
+                                    git commit \
+                                        -m "Update Todo image tag to ${imageTag}"
+
+                                    git push origin HEAD:main
+                                fi
+                            """
+                        }
+                    }
+                }
+            }
+
+            post {
+                success {
+                    script {
+                        env.GITOPS_STATUS = 'SUCCESS'
+                    }
+                }
+
+                failure {
+                    script {
+                        env.GITOPS_STATUS = 'FAILURE'
+                        env.FAILED_STAGE = 'Update GitOps Repository'
+                    }
+                }
+
+                aborted {
+                    script {
+                        env.GITOPS_STATUS = 'ABORTED'
+                        env.FAILED_STAGE = 'Update GitOps Repository'
+                    }
+                }
+            }
+        }
+
+
+        // =========================
+        // 9. VERIFY ARGO CD
+        // =========================
     stage('Verify Argo CD Deployment') {
         steps {
             script {
@@ -205,20 +445,22 @@ pipeline {
                     )
                 ]) {
                     timeout(time: 5, unit: 'MINUTES') {
-                        waitUntil {
-                            def response = sh(
+                        waitUntil(initialRecurrencePeriod: 5000) {
+
+                            def result = sh(
                                 script: '''
-                                    curl -sk --fail \
+                                    curl -sk --fail --silent --show-error \
                                         -H "Authorization: Bearer $ARGOCD_AUTH_TOKEN" \
-                                        https://34.100.196.26/api/v1/applications/todo-app
+                                        https://34.100.196.26/api/v1/applications/todo-app \
+                                    | python -c 'import json,sys; d=json.load(sys.stdin); print(d.get("status",{}).get("sync",{}).get("status","Unknown")); print(d.get("status",{}).get("health",{}).get("status","Unknown"))'
                                 ''',
                                 returnStdout: true
                             ).trim()
 
-                            def app = new groovy.json.JsonSlurperClassic().parseText(response)
+                            def statuses = result.split('\\n')
 
-                            env.ARGOCD_SYNC_STATUS = app.status.sync.status ?: 'Unknown'
-                            env.ARGOCD_HEALTH_STATUS = app.status.health.status ?: 'Unknown'
+                            env.ARGOCD_SYNC_STATUS = statuses[0].trim()
+                            env.ARGOCD_HEALTH_STATUS = statuses[1].trim()
 
                             echo "Argo CD Sync Status: ${env.ARGOCD_SYNC_STATUS}"
                             echo "Argo CD Health Status: ${env.ARGOCD_HEALTH_STATUS}"
@@ -232,52 +474,362 @@ pipeline {
                 echo 'Argo CD deployment is Synced and Healthy!'
             }
         }
+
+        post {
+            success {
+                script {
+                    env.ARGOCD_STATUS = 'SUCCESS'
+                }
+            }
+            failure {
+                script {
+                    env.ARGOCD_STATUS = 'FAILURE'
+                    env.FAILED_STAGE = 'Verify Argo CD Deployment'
+                }
+            }
+            aborted {
+                script {
+                    env.ARGOCD_STATUS = 'ABORTED'
+                    env.FAILED_STAGE = 'Verify Argo CD Deployment'
+                }
+            }
+        }
+    }
     }
 
-    }
+
+    // =========================
+    // EMAIL NOTIFICATION
+    // =========================
     post {
-    always {
-        script {
-            def buildStatus = currentBuild.currentResult ?: 'SUCCESS'
+        always {
+            script {
+                def buildStatus = currentBuild.currentResult ?: 'SUCCESS'
 
-            def emailSubject = "[Jenkins] Todo CI/CD - ${buildStatus} - Build #${BUILD_NUMBER}"
+                def statusColor = (
+                    buildStatus == 'SUCCESS' ? '#16a34a' :
+                    buildStatus == 'FAILURE' ? '#dc2626' :
+                    buildStatus == 'ABORTED' ? '#d97706' :
+                    buildStatus == 'UNSTABLE' ? '#ca8a04' :
+                    '#64748b'
+                )
 
-            def emailBody = """
+                def statusIcon = (
+                    buildStatus == 'SUCCESS' ? '✅' :
+                    buildStatus == 'FAILURE' ? '❌' :
+                    buildStatus == 'ABORTED' ? '⏹️' :
+                    buildStatus == 'UNSTABLE' ? '⚠️' :
+                    'ℹ️'
+                )
+
+                def statusText = (
+                    buildStatus == 'SUCCESS' ? 'BUILD SUCCESSFUL' :
+                    buildStatus == 'FAILURE' ? 'BUILD FAILED' :
+                    buildStatus == 'ABORTED' ? 'BUILD ABORTED' :
+                    buildStatus == 'UNSTABLE' ? 'BUILD UNSTABLE' :
+                    buildStatus
+                )
+
+                def failedStage = env.FAILED_STAGE ?: 'None'
+
+                if (buildStatus == 'FAILURE' && failedStage == 'None') {
+                    failedStage = 'Unable to identify - check console'
+                }
+
+                def duration = currentBuild.durationString ?: 'N/A'
+
+                def emailSubject =
+                    "${statusIcon} Todo CI/CD - ${buildStatus} - Build #${BUILD_NUMBER}"
+
+                // Stage results
+                def stageResults = [
+                    [name: 'Checkout', status: env.CHECKOUT_STATUS],
+                    [name: 'Test', status: env.TEST_STATUS],
+                    [name: 'SonarQube Analysis', status: env.SONAR_STATUS],
+                    [name: 'Quality Gate', status: env.QUALITY_GATE_STATUS],
+                    [name: 'Build Docker Images', status: env.BUILD_IMAGES_STATUS],
+                    [name: 'Trivy Vulnerability Scan', status: env.TRIVY_STATUS],
+                    [name: 'Publish to Artifact Registry', status: env.PUBLISH_STATUS],
+                    [name: 'Update GitOps Repository', status: env.GITOPS_STATUS],
+                    [name: 'Verify Argo CD Deployment', status: env.ARGOCD_STATUS]
+                ]
+
+                // Build stage status rows
+                def stageRows = stageResults.collect { stage ->
+
+                    def result = stage.status ?: 'NOT_RUN'
+
+                    def icon = (
+                        result == 'SUCCESS' ? '✅' :
+                        result == 'FAILURE' ? '❌' :
+                        result == 'ABORTED' ? '⏹️' :
+                        result == 'UNSTABLE' ? '⚠️' :
+                        '⏭️'
+                    )
+
+                    def color = (
+                        result == 'SUCCESS' ? '#16a34a' :
+                        result == 'FAILURE' ? '#dc2626' :
+                        result == 'ABORTED' ? '#d97706' :
+                        result == 'UNSTABLE' ? '#ca8a04' :
+                        '#64748b'
+                    )
+
+                    def label = result == 'NOT_RUN' ? 'NOT RUN' : result
+
+                    return """
+                        <tr>
+                            <td style="padding:12px 14px;border-bottom:1px solid #e5e7eb;">
+                                ${stage.name}
+                            </td>
+                            <td style="padding:12px 14px;border-bottom:1px solid #e5e7eb;text-align:right;">
+                                <span style="color:${color};font-weight:bold;">
+                                    ${icon} ${label}
+                                </span>
+                            </td>
+                        </tr>
+                    """
+                }.join('')
+
+
+                // Argo CD status colors
+                def syncStatus = env.ARGOCD_SYNC_STATUS ?: 'NOT_CHECKED'
+                def healthStatus = env.ARGOCD_HEALTH_STATUS ?: 'NOT_CHECKED'
+
+                def syncColor = syncStatus == 'Synced' ?
+                    '#16a34a' : '#d97706'
+
+                def healthColor = healthStatus == 'Healthy' ?
+                    '#16a34a' : '#dc2626'
+
+                def syncIcon = syncStatus == 'Synced' ? '✅' : '⚠️'
+                def healthIcon = healthStatus == 'Healthy' ? '✅' : '❌'
+
+
+                // HTML Email
+                def emailBody = """
                 <html>
-                <body>
-                    <h2>Todo Application - CI/CD Pipeline Report</h2>
+                <body style="margin:0;padding:0;background-color:#f3f4f6;
+                             font-family:Arial,Helvetica,sans-serif;color:#1f2937;">
 
-                    <p><b>Build Status:</b> ${buildStatus}</p>
-                    <p><b>Job Name:</b> ${JOB_NAME}</p>
-                    <p><b>Build Number:</b> #${BUILD_NUMBER}</p>
-                    <p><b>Git Commit:</b> ${env.GIT_COMMIT ?: 'Not available'}</p>
+                    <table width="100%" cellpadding="0" cellspacing="0"
+                           style="background-color:#f3f4f6;padding:24px 10px;">
+                        <tr>
+                            <td align="center">
 
-                    <p>
-                        <b>Build URL:</b>
-                        <a href="${BUILD_URL}">${BUILD_URL}</a>
-                    </p>
+                                <table width="650" cellpadding="0" cellspacing="0"
+                                       style="max-width:650px;background:#ffffff;
+                                              border-radius:12px;overflow:hidden;">
 
-                    <hr/>
-                    <p>This is an automated Jenkins notification.</p>
+                                    <!-- Header -->
+                                    <tr>
+                                        <td style="background:#111827;padding:25px 30px;">
+                                            <h1 style="margin:0;color:#ffffff;font-size:23px;">
+                                                🚀 Todo CI/CD Pipeline
+                                            </h1>
+                                            <p style="margin:8px 0 0;color:#9ca3af;font-size:14px;">
+                                                Automated Build & Deployment Report
+                                            </p>
+                                        </td>
+                                    </tr>
+
+                                    <!-- Build Status -->
+                                    <tr>
+                                        <td style="padding:25px 30px;">
+                                            <div style="background:${statusColor};
+                                                        color:#ffffff;padding:16px;
+                                                        border-radius:8px;text-align:center;">
+                                                <div style="font-size:24px;font-weight:bold;">
+                                                    ${statusIcon} ${statusText}
+                                                </div>
+                                                <div style="font-size:13px;margin-top:6px;">
+                                                    Build #${BUILD_NUMBER}
+                                                </div>
+                                            </div>
+                                        </td>
+                                    </tr>
+
+                                    <!-- Build Information -->
+                                    <tr>
+                                        <td style="padding:0 30px 20px;">
+
+                                            <h2 style="font-size:17px;color:#111827;">
+                                                📋 Build Information
+                                            </h2>
+
+                                            <table width="100%" cellpadding="8"
+                                                   style="font-size:14px;border-collapse:collapse;">
+
+                                                <tr>
+                                                    <td style="color:#6b7280;">Job Name</td>
+                                                    <td style="font-weight:bold;">
+                                                        ${JOB_NAME}
+                                                    </td>
+                                                </tr>
+
+                                                <tr>
+                                                    <td style="color:#6b7280;">Build Number</td>
+                                                    <td>#${BUILD_NUMBER}</td>
+                                                </tr>
+
+                                                <tr>
+                                                    <td style="color:#6b7280;">Duration</td>
+                                                    <td>${duration}</td>
+                                                </tr>
+
+                                                <tr>
+                                                    <td style="color:#6b7280;">Git Commit</td>
+                                                    <td style="word-break:break-all;">
+                                                        ${env.GIT_COMMIT ?: 'Not available'}
+                                                    </td>
+                                                </tr>
+
+                                                <tr>
+                                                    <td style="color:#6b7280;">Docker Image Tag</td>
+                                                    <td style="word-break:break-all;">
+                                                        ${env.IMAGE_TAG ?: 'Not available'}
+                                                    </td>
+                                                </tr>
+
+                                                <tr>
+                                                    <td style="color:#6b7280;">Failed Stage</td>
+                                                    <td style="color:${buildStatus == 'FAILURE' ? '#dc2626' : '#16a34a'};
+                                                               font-weight:bold;">
+                                                        ${failedStage}
+                                                    </td>
+                                                </tr>
+
+                                            </table>
+
+                                            <div style="margin-top:20px;text-align:center;">
+                                                <a href="${BUILD_URL}"
+                                                   style="display:inline-block;background:#2563eb;
+                                                          color:#ffffff;text-decoration:none;
+                                                          padding:12px 22px;border-radius:6px;
+                                                          font-weight:bold;">
+                                                    View Jenkins Build
+                                                </a>
+                                            </div>
+
+                                        </td>
+                                    </tr>
+
+                                    <!-- Pipeline Stage Results -->
+                                    <tr>
+                                        <td style="padding:0 30px 25px;">
+
+                                            <h2 style="font-size:17px;color:#111827;">
+                                                ⚙️ Pipeline Stage Results
+                                            </h2>
+
+                                            <table width="100%" cellpadding="0" cellspacing="0"
+                                                   style="border:1px solid #e5e7eb;
+                                                          border-collapse:collapse;
+                                                          font-size:14px;">
+
+                                                <tr style="background:#f9fafb;">
+                                                    <th align="left" style="padding:12px 14px;">
+                                                        Stage
+                                                    </th>
+                                                    <th align="right" style="padding:12px 14px;">
+                                                        Status
+                                                    </th>
+                                                </tr>
+
+                                                ${stageRows}
+
+                                            </table>
+
+                                        </td>
+                                    </tr>
+
+                                    <!-- Argo CD Deployment -->
+                                    <tr>
+                                        <td style="padding:0 30px 25px;">
+
+                                            <h2 style="font-size:17px;color:#111827;">
+                                                ☸️ Argo CD Deployment
+                                            </h2>
+
+                                            <table width="100%" cellpadding="10"
+                                                   style="background:#f9fafb;
+                                                          border-radius:8px;
+                                                          font-size:14px;">
+
+                                                <tr>
+                                                    <td>Application</td>
+                                                    <td align="right">
+                                                        <b>todo-app</b>
+                                                    </td>
+                                                </tr>
+
+                                                <tr>
+                                                    <td>Namespace</td>
+                                                    <td align="right">
+                                                        <b>todo-app</b>
+                                                    </td>
+                                                </tr>
+
+                                                <tr>
+                                                    <td>Sync Status</td>
+                                                    <td align="right"
+                                                        style="color:${syncColor};font-weight:bold;">
+                                                        ${syncIcon} ${syncStatus}
+                                                    </td>
+                                                </tr>
+
+                                                <tr>
+                                                    <td>Health Status</td>
+                                                    <td align="right"
+                                                        style="color:${healthColor};font-weight:bold;">
+                                                        ${healthIcon} ${healthStatus}
+                                                    </td>
+                                                </tr>
+
+                                            </table>
+
+                                        </td>
+                                    </tr>
+
+                                    <!-- Footer -->
+                                    <tr>
+                                        <td style="background:#f9fafb;padding:20px 30px;
+                                                   text-align:center;border-top:1px solid #e5e7eb;">
+
+                                            <p style="margin:0;font-size:13px;color:#6b7280;">
+                                                This is an automated notification from Jenkins.
+                                            </p>
+
+                                            <p style="margin:8px 0 0;font-size:12px;color:#9ca3af;">
+                                                Todo Application CI/CD Pipeline
+                                            </p>
+
+                                        </td>
+                                    </tr>
+
+                                </table>
+
+                            </td>
+                        </tr>
+                    </table>
+
                 </body>
                 </html>
-            """
+                """
 
-            try {
-                emailext(
-                    to: 'warrior2k0404@gmail.com',
-                    subject: emailSubject,
-                    body: emailBody,
-                    mimeType: 'text/html'
-                )
-            } catch (Exception e) {
-                echo "Email notification failed: ${e.message}"
+
+                // Send email
+                try {
+                    emailext(
+                        to: 'warrior2k0404@gmail.com',
+                        subject: emailSubject,
+                        body: emailBody,
+                        mimeType: 'text/html'
+                    )
+                } catch (Exception e) {
+                    echo "Email notification failed: ${e.message}"
+                }
             }
         }
     }
 }
-
-}
-
-
-
