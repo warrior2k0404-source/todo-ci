@@ -56,8 +56,8 @@ pipeline {
 
         stage('Build Docker Images') {
             steps {
-                sh 'docker build -t todo-backend:ci ./backend'
-                sh 'docker build -t todo-frontend:ci ./frontend'
+                sh 'docker build --no-cache -t todo-backend:ci ./backend'
+                sh 'docker build --no-cache -t todo-frontend:ci ./frontend'
             }
         }
 
