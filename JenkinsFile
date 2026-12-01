@@ -141,7 +141,7 @@ pipeline {
                 }
             }
         }
-        stage('Update GitOps Repository') {
+    stage('Update GitOps Repository') {
         steps {
             script {
                 // Use the same commit SHA as the Docker image tag
@@ -191,8 +191,48 @@ pipeline {
                 }
             }
          }
-       }
+    }
+    stage('Verify Argo CD Deployment') {
+        steps {
+            script {
+                env.ARGOCD_SYNC_STATUS = 'NOT_CHECKED'
+                env.ARGOCD_HEALTH_STATUS = 'NOT_CHECKED'
 
+                withCredentials([
+                    string(
+                        credentialsId: 'argocd-jenkins-token',
+                        variable: 'ARGOCD_AUTH_TOKEN'
+                    )
+                ]) {
+                    timeout(time: 5, unit: 'MINUTES') {
+                        waitUntil {
+                            def response = sh(
+                                script: '''
+                                    curl -sk --fail \
+                                        -H "Authorization: Bearer $ARGOCD_AUTH_TOKEN" \
+                                        https://34.100.196.26/api/v1/applications/todo-app
+                                ''',
+                                returnStdout: true
+                            ).trim()
+
+                            def app = new groovy.json.JsonSlurperClassic().parseText(response)
+
+                            env.ARGOCD_SYNC_STATUS = app.status.sync.status ?: 'Unknown'
+                            env.ARGOCD_HEALTH_STATUS = app.status.health.status ?: 'Unknown'
+
+                            echo "Argo CD Sync Status: ${env.ARGOCD_SYNC_STATUS}"
+                            echo "Argo CD Health Status: ${env.ARGOCD_HEALTH_STATUS}"
+
+                            return env.ARGOCD_SYNC_STATUS == 'Synced' &&
+                                env.ARGOCD_HEALTH_STATUS == 'Healthy'
+                        }
+                    }
+                }
+
+                echo 'Argo CD deployment is Synced and Healthy!'
+            }
+        }
+    }
 
     }
     post {
